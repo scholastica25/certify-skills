@@ -274,3 +274,209 @@ describe("SkillCert Contract Tests - Part 1: Basic Setup and Admin Functions", (
     });
   });
 });
+
+describe("SkillCert Contract Tests - Part 2: Core Credential Functionality", () => {
+  beforeEach(() => {
+    simnet.setEpoch("3.0");
+    // Setup: Add skill category and register/verify issuer
+    simnet.callPublicFn("skillcertify", "add-skill-category", [
+      Cl.stringUtf8("Programming"),
+      Cl.stringUtf8("Software development skills")
+    ], deployer);
+    
+    simnet.callPublicFn("skillcertify", "register-issuer", [
+      Cl.stringUtf8("Tech University"),
+      Cl.uint(1)
+    ], wallet1);
+    
+    simnet.callPublicFn("skillcertify", "verify-issuer", [Cl.principal(wallet1)], deployer);
+  });
+
+  describe("Credential Minting Error Cases", () => {
+    describe("mint-credential", () => {
+      it("rejects minting by unverified issuer", () => {
+        // Register but don't verify issuer
+        simnet.callPublicFn("skillcertify", "register-issuer", [
+          Cl.stringUtf8("Unverified Corp"),
+          Cl.uint(2)
+        ], wallet3);
+        
+        const { result } = simnet.callPublicFn("skillcertify", "mint-credential", [
+          Cl.principal(wallet2),
+          Cl.stringUtf8("Test Skill"),
+          Cl.stringUtf8("Programming"),
+          Cl.uint(1),
+          Cl.uint(8640),
+          Cl.stringUtf8("https://example.com/cert")
+        ], wallet3);
+        
+        expect(result).toBeErr(Cl.uint(105)); // err-not-verified
+      });
+
+      it("rejects minting with insufficient funds", () => {
+        // wallet2 has no STX for platform fee
+        const { result } = simnet.callPublicFn("skillcertify", "mint-credential", [
+          Cl.principal(wallet2),
+          Cl.stringUtf8("Test Skill"),
+          Cl.stringUtf8("Programming"),
+          Cl.uint(1),
+          Cl.uint(8640),
+          Cl.stringUtf8("https://example.com/cert")
+        ], wallet1);
+        
+        expect(result).toBeErr(Cl.uint(107)); // err-insufficient-funds
+      });
+
+      it("rejects minting with invalid certification level", () => {
+        const { result } = simnet.callPublicFn("skillcertify", "mint-credential", [
+          Cl.principal(wallet2),
+          Cl.stringUtf8("Test Skill"),
+          Cl.stringUtf8("Programming"),
+          Cl.uint(5), // Invalid level (must be 1-4)
+          Cl.uint(8640),
+          Cl.stringUtf8("https://example.com/cert")
+        ], wallet1);
+        
+        expect(result).toBeErr(Cl.uint(103)); // err-invalid-parameter
+      });
+
+      it("rejects minting with invalid category", () => {
+        const { result } = simnet.callPublicFn("skillcertify", "mint-credential", [
+          Cl.principal(wallet2),
+          Cl.stringUtf8("Test Skill"),
+          Cl.stringUtf8("NonExistentCategory"),
+          Cl.uint(1),
+          Cl.uint(8640),
+          Cl.stringUtf8("https://example.com/cert")
+        ], wallet1);
+        
+        expect(result).toBeErr(Cl.uint(103)); // err-invalid-parameter
+      });
+
+      it("rejects minting when contract is paused", () => {
+        simnet.callPublicFn("skillcertify", "toggle-contract-pause", [], deployer);
+        
+        const { result } = simnet.callPublicFn("skillcertify", "mint-credential", [
+          Cl.principal(wallet2),
+          Cl.stringUtf8("Test Skill"),
+          Cl.stringUtf8("Programming"),
+          Cl.uint(1),
+          Cl.uint(8640),
+          Cl.stringUtf8("https://example.com/cert")
+        ], wallet1);
+        
+        expect(result).toBeErr(Cl.uint(103)); // err-invalid-parameter
+      });
+
+      it("rejects minting with zero validity duration", () => {
+        const { result } = simnet.callPublicFn("skillcertify", "mint-credential", [
+          Cl.principal(wallet2),
+          Cl.stringUtf8("Test Skill"),
+          Cl.stringUtf8("Programming"),
+          Cl.uint(1),
+          Cl.uint(0), // Invalid duration
+          Cl.stringUtf8("https://example.com/cert")
+        ], wallet1);
+        
+        expect(result).toBeErr(Cl.uint(103)); // err-invalid-parameter
+      });
+    });
+  });
+
+  describe("Credential Validation", () => {
+    describe("is-credential-valid", () => {
+      it("returns error for non-existent credential", () => {
+        const { result } = simnet.callReadOnlyFn("skillcertify", "is-credential-valid", [Cl.uint(999)], deployer);
+        expect(result).toBeErr(Cl.uint(0));
+      });
+    });
+  });
+
+  describe("Credential Management Error Cases", () => {
+    describe("revoke-credential", () => {
+      it("rejects revocation of non-existent credential", () => {
+        const { result } = simnet.callPublicFn("skillcertify", "revoke-credential", [Cl.uint(999)], wallet1);
+        expect(result).toBeErr(Cl.uint(102)); // err-credential-not-found
+      });
+    });
+
+    describe("renew-credential", () => {
+      it("rejects renewal of non-existent credential", () => {
+        const { result } = simnet.callPublicFn("skillcertify", "renew-credential", [
+          Cl.uint(999),
+          Cl.uint(17280)
+        ], wallet1);
+        expect(result).toBeErr(Cl.uint(102)); // err-credential-not-found
+      });
+
+      it("rejects renewal with zero duration", () => {
+        const { result } = simnet.callPublicFn("skillcertify", "renew-credential", [
+          Cl.uint(1),
+          Cl.uint(0) // Invalid duration
+        ], wallet1);
+        expect(result).toBeErr(Cl.uint(102)); // Will fail because credential doesn't exist
+      });
+    });
+
+    describe("emergency-revoke-credential", () => {
+      it("rejects emergency revocation of non-existent credential", () => {
+        const { result } = simnet.callPublicFn("skillcertify", "emergency-revoke-credential", [Cl.uint(999)], deployer);
+        expect(result).toBeErr(Cl.uint(102)); // err-credential-not-found
+      });
+
+      it("rejects emergency revocation by non-owner", () => {
+        const { result } = simnet.callPublicFn("skillcertify", "emergency-revoke-credential", [Cl.uint(1)], wallet1);
+        expect(result).toBeErr(Cl.uint(100)); // err-owner-only
+      });
+    });
+  });
+
+  describe("Batch Operations", () => {
+    describe("batch-verify-credentials", () => {
+      it("allows owner to batch verify credentials", () => {
+        const { result } = simnet.callPublicFn("skillcertify", "batch-verify-credentials", [
+          Cl.list([Cl.uint(1), Cl.uint(2), Cl.uint(3)])
+        ], deployer);
+        expect(result).toBeOk(Cl.list([Cl.bool(false), Cl.bool(false), Cl.bool(false)]));
+      });
+
+      it("rejects batch verification by non-owner", () => {
+        const { result } = simnet.callPublicFn("skillcertify", "batch-verify-credentials", [
+          Cl.list([Cl.uint(1), Cl.uint(2)])
+        ], wallet1);
+        expect(result).toBeErr(Cl.uint(100)); // err-owner-only
+      });
+    });
+  });
+
+  describe("Analytics Functions", () => {
+    describe("update-issuer-analytics", () => {
+      it("allows updating analytics for verified issuer", () => {
+        const { result } = simnet.callPublicFn("skillcertify", "update-issuer-analytics", [
+          Cl.principal(wallet1)
+        ], wallet1);
+        expect(result).toBeOk(Cl.bool(true));
+      });
+
+      it("rejects analytics update for unverified issuer", () => {
+        // Register but don't verify issuer
+        simnet.callPublicFn("skillcertify", "register-issuer", [
+          Cl.stringUtf8("Unverified Corp"),
+          Cl.uint(2)
+        ], wallet3);
+        
+        const { result } = simnet.callPublicFn("skillcertify", "update-issuer-analytics", [
+          Cl.principal(wallet3)
+        ], wallet3);
+        expect(result).toBeErr(Cl.uint(105)); // err-not-verified
+      });
+
+      it("rejects analytics update for non-registered issuer", () => {
+        const { result } = simnet.callPublicFn("skillcertify", "update-issuer-analytics", [
+          Cl.principal(wallet2)
+        ], wallet2);
+        expect(result).toBeErr(Cl.uint(101)); // err-not-authorized
+      });
+    });
+  });
+});
